@@ -37,10 +37,6 @@ public final class LaserPointer {
         guard enabled, let win = window else { return }
         let origin = NSPoint(x: cocoaPoint.x - dotSize / 2, y: cocoaPoint.y - dotSize / 2)
         win.setFrameOrigin(origin)
-        // Re-hide if macOS temporarily unhides the cursor on app/space switches
-        if CGCursorIsVisible() != 0 {
-            hideSystemCursor()
-        }
     }
 
     public func close() {
@@ -76,8 +72,8 @@ public final class LaserPointer {
 
     private func hideSystemCursor() {
         unlockBackgroundCursorControl()
-        if CGDisplayHideCursor(CGMainDisplayID()) == .success {
-            hideDepth += 1
+        if hideDepth == 0 && CGDisplayHideCursor(CGMainDisplayID()) == .success {
+            hideDepth = 1
         }
     }
 
@@ -85,9 +81,6 @@ public final class LaserPointer {
         while hideDepth > 0 {
             _ = CGDisplayShowCursor(CGMainDisplayID())
             hideDepth -= 1
-        }
-        if CGCursorIsVisible() == 0 {
-            _ = CGDisplayShowCursor(CGMainDisplayID())
         }
     }
 
