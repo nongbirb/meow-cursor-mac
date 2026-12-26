@@ -67,8 +67,8 @@ public final class LaserPointer {
         let getConn = unsafeBitCast(connSym, to: MainConnFn.self)
         let setProp = unsafeBitCast(propSym, to: SetPropFn.self)
         let cid = getConn()
-        if cid != 0 {
-            _ = setProp(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        if cid != 0, let flag = kCFBooleanTrue {
+            _ = setProp(cid, cid, "SetsCursorInBackground" as CFString, flag)
         }
     }
 
@@ -81,11 +81,11 @@ public final class LaserPointer {
 
     private func restoreSystemCursor() {
         while hideDepth > 0 {
-            CGDisplayShowCursor(CGMainDisplayID())
+            _ = CGDisplayShowCursor(CGMainDisplayID())
             hideDepth -= 1
         }
         if CGCursorIsVisible() == 0 {
-            CGDisplayShowCursor(CGMainDisplayID())
+            _ = CGDisplayShowCursor(CGMainDisplayID())
         }
     }
 
