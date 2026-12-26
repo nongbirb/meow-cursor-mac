@@ -27,10 +27,8 @@ cp "$BIN" "$APP/Contents/MacOS/MeowCursor"
 chmod +x "$APP/Contents/MacOS/MeowCursor"
 
 # Copy resource assets directly into Contents/Resources so Bundle.main finds them cleanly
+# (avoid duplicating the SwiftPM .bundle copy, which would double the .dmg size)
 cp "$ROOT/Sources/MeowCursorCore/Resources/"* "$APP/Contents/Resources/"
-if [[ -d "$BUNDLE_SRC" ]]; then
-  cp -R "$BUNDLE_SRC" "$APP/Contents/Resources/"
-fi
 
 # Generate macOS .icns from AppIcon.png
 ICONSET="$DIST/AppIcon.iconset"
