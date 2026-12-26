@@ -58,7 +58,7 @@ public final class LaserPointer {
         // RTLD_DEFAULT on Darwin is ((void *) -2)
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         typealias MainConnFn = @convention(c) () -> Int32
-        typealias SetPropFn = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        typealias SetPropFn = @convention(c) (Int32, Int32, UnsafeRawPointer, UnsafeRawPointer) -> Int32
 
         let connSym = dlsym(rtldDefault, "CGSMainConnectionID") ?? dlsym(rtldDefault, "_CGSDefaultConnection")
         let propSym = dlsym(rtldDefault, "CGSSetConnectionProperty")
@@ -68,7 +68,9 @@ public final class LaserPointer {
         let setProp = unsafeBitCast(propSym, to: SetPropFn.self)
         let cid = getConn()
         if cid != 0, let flag = kCFBooleanTrue {
-            _ = setProp(cid, cid, "SetsCursorInBackground" as CFString, flag)
+            let key = Unmanaged.passUnretained("SetsCursorInBackground" as CFString).toOpaque()
+            let val = Unmanaged.passUnretained(flag).toOpaque()
+            _ = setProp(cid, cid, key, val)
         }
     }
 
