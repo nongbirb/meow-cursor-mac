@@ -1,15 +1,24 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import Darwin
 
 /// Renders the glowing red laser dot as a click-through floating overlay tracking the cursor on macOS.
+/// When enabled, hides the system arrow cursor so only the pure red laser dot is visible,
+/// and restores the normal arrow automatically whenever disabled, hidden, or quitting.
 public final class LaserPointer {
-    private var window: NSWindow?
+    private var window: NSPanel?
     private var imageView: NSImageView?
     private var enabled = false
+    private var backgroundCursorUnlocked = false
+    private var hideDepth = 0
     private let dotSize: CGFloat = 34
 
     public init() {}
+
+    deinit {
+        restoreSystemCursor()
+    }
 
     public func setEnabled(_ on: Bool) {
         if on == enabled { return }
@@ -17,7 +26,9 @@ public final class LaserPointer {
         if on {
             ensureWindow()
             window?.orderFrontRegardless()
+            hideSystemCursor()
         } else {
+            restoreSystemCursor()
             window?.orderOut(nil)
         }
     }
@@ -26,24 +37,74 @@ public final class LaserPointer {
         guard enabled, let win = window else { return }
         let origin = NSPoint(x: cocoaPoint.x - dotSize / 2, y: cocoaPoint.y - dotSize / 2)
         win.setFrameOrigin(origin)
+        // Re-hide if macOS temporarily unhides the cursor on app/space switches
+        if CGCursorIsVisible() != 0 {
+            hideSystemCursor()
+        }
     }
 
     public func close() {
         enabled = false
+        restoreSystemCursor()
         window?.orderOut(nil)
         window?.close()
         window = nil
     }
 
+    private func unlockBackgroundCursorControl() {
+        if backgroundCursorUnlocked { return }
+        backgroundCursorUnlocked = true
+
+        // RTLD_DEFAULT on Darwin is ((void *) -2)
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        typealias MainConnFn = @convention(c) () -> Int32
+        typealias SetPropFn = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+
+        let connSym = dlsym(rtldDefault, "CGSMainConnectionID") ?? dlsym(rtldDefault, "_CGSDefaultConnection")
+        let propSym = dlsym(rtldDefault, "CGSSetConnectionProperty")
+        guard let connSym, let propSym else { return }
+
+        let getConn = unsafeBitCast(connSym, to: MainConnFn.self)
+        let setProp = unsafeBitCast(propSym, to: SetPropFn.self)
+        let cid = getConn()
+        if cid != 0 {
+            _ = setProp(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        }
+    }
+
+    private func hideSystemCursor() {
+        unlockBackgroundCursorControl()
+        if CGDisplayHideCursor(CGMainDisplayID()) == .success {
+            hideDepth += 1
+        }
+    }
+
+    private func restoreSystemCursor() {
+        while hideDepth > 0 {
+            CGDisplayShowCursor(CGMainDisplayID())
+            hideDepth -= 1
+        }
+        if CGCursorIsVisible() == 0 {
+            CGDisplayShowCursor(CGMainDisplayID())
+        }
+    }
+
     private func ensureWindow() {
         if window != nil { return }
         let rect = NSRect(x: 0, y: 0, width: dotSize, height: dotSize)
-        let w = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        let w = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        w.isFloatingPanel = true
+        w.becomesKeyOnlyIfNeeded = true
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
         w.ignoresMouseEvents = true
-        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)) - 1)
+        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)))
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let iv = NSImageView(frame: NSRect(origin: .zero, size: rect.size))
