@@ -77,14 +77,11 @@ public enum SceneComposer {
 private final class ToyContentView: NSView {
     var onGrab: (() -> Void)?
     var onDrop: (() -> Void)?
-    let imageView = NSImageView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        imageView.frame = bounds
-        imageView.autoresizingMask = [.width, .height]
-        imageView.imageScaling = .scaleAxesIndependently
-        addSubview(imageView)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -101,7 +98,7 @@ private final class ToyContentView: NSView {
 /// Transparent click-through floating panel helper (never steals keyboard focus).
 private final class FloatingLayer {
     let window: NSPanel
-    let imageView: NSImageView
+    let contentView: NSView
     let toyView: ToyContentView?
     var ax: Int = 0
     var ay: Int = 0
@@ -128,13 +125,14 @@ private final class FloatingLayer {
             let tv = ToyContentView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
             w.contentView = tv
             self.toyView = tv
-            self.imageView = tv.imageView
+            self.contentView = tv
         } else {
-            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
-            iv.imageScaling = .scaleAxesIndependently
-            w.contentView = iv
+            let v = NSView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+            v.wantsLayer = true
+            v.layer?.contentsGravity = .resize
+            w.contentView = v
             self.toyView = nil
-            self.imageView = iv
+            self.contentView = v
         }
         self.window = w
     }
@@ -147,14 +145,17 @@ private final class FloatingLayer {
         return true
     }
 
-    func put(x: Double, y: Double, primaryMaxY: CGFloat, image: NSImage?) {
+    func put(x: Double, y: Double, primaryMaxY: CGFloat, image: CGImage?) {
         let nx = floor(x) - Double(ax)
         let ny = floor(y) - Double(ay)
         let cocoaY = Double(primaryMaxY) - (ny + Double(heightPt))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if let img = image {
-            imageView.image = img
+            contentView.layer?.contents = img
         }
         window.setFrameOrigin(NSPoint(x: nx, y: cocoaY))
+        CATransaction.commit()
         if !shown {
             window.orderFrontRegardless()
             shown = true
@@ -190,6 +191,7 @@ public final class OverlayController {
 
     private var settings: AppSettings
     private var timer: Timer?
+    private var activityToken: NSObjectProtocol?
     private var monitors: [Any] = []
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -197,6 +199,7 @@ public final class OverlayController {
     private var lastTime: CFTimeInterval = CACurrentMediaTime()
     private var dt: Double = 0.016
     private var checkFullscreenAt: Double = 0
+    private var checkingFullscreen: Bool = false
     private var isFullscreen: Bool = false
     private var isCovered: Bool = false
     private var placed: Bool = false
@@ -241,6 +244,11 @@ public final class OverlayController {
     }
 
     public func start() {
+        // Prevent macOS App Nap & timer coalescing so the desktop pet stays locked at smooth 60fps
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInteractive, .latencyCritical],
+            reason: "Smooth 60fps desktop pet animation"
+        )
         volume.start()
         installInputMonitors()
         registerHotKey()
@@ -248,6 +256,7 @@ public final class OverlayController {
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tick()
         }
+        t.tolerance = 0
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -255,6 +264,10 @@ public final class OverlayController {
     public func stop() {
         timer?.invalidate()
         timer = nil
+        if let tok = activityToken {
+            ProcessInfo.processInfo.endActivity(tok)
+            activityToken = nil
+        }
         for m in monitors { NSEvent.removeMonitor(m) }
         monitors.removeAll()
         if let hk = hotKeyRef { UnregisterEventHotKey(hk); hotKeyRef = nil }
@@ -311,10 +324,21 @@ public final class OverlayController {
 
     private func tick() {
         let now = CACurrentMediaTime()
-        if now > checkFullscreenAt {
-            checkFullscreenAt = now + 0.5
-            isFullscreen = detectFullscreen()
-            isCovered = settings.hideFullscreen && isFullscreen
+        if now > checkFullscreenAt && !checkingFullscreen {
+            checkFullscreenAt = now + 0.75
+            checkingFullscreen = true
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let screenSizes = NSScreen.screens.map { ($0.frame.width, $0.frame.height) }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let fs = Self.detectFullscreen(frontPID: frontPID, myPID: myPID, screenSizes: screenSizes)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isFullscreen = fs
+                    self.isCovered = self.settings.hideFullscreen && fs
+                    self.checkingFullscreen = false
+                }
+            }
         }
 
         let show = settings.enabled && !isCovered
@@ -459,8 +483,7 @@ public final class OverlayController {
 
         SceneComposer.drawCat(ctx: ctx, studio: studio, motion: motion, coat: settings.coatFor(activeId), brain: brain, x: cx, y: cy, u: uPx, dittoFace: dittoFace, poof: poof)
         if let cg = ctx.makeImage() {
-            let img = NSImage(cgImage: cg, size: NSSize(width: catLayer.widthPt, height: catLayer.heightPt))
-            catLayer.put(x: brain.x, y: brain.y, primaryMaxY: primaryMaxY, image: img)
+            catLayer.put(x: brain.x, y: brain.y, primaryMaxY: primaryMaxY, image: cg)
         }
     }
 
@@ -481,7 +504,7 @@ public final class OverlayController {
         let fx = t.x - floor(t.x), fy = t.y - floor(t.y)
         let kindIdx = Double(ToyKind.allCases.firstIndex(of: t.kind) ?? 0)
         let look = t.turn * 50 + t.pop * 1000 + fx * 7 + fy * 11 + (t.facesLeft ? 1e6 : 0) + kindIdx * 1e7
-        var img: NSImage? = nil
+        var img: CGImage? = nil
         if abs(look - lastToyLook) > 0.1 {
             lastToyLook = look
             let pxW = Int(round(Double(toyLayer.widthPt) * scale))
@@ -489,28 +512,23 @@ public final class OverlayController {
             let uPx = Float(Double(uPt) * scale)
             if let ctx = SceneComposer.makeContext(width: pxW, height: pxH) {
                 SceneComposer.drawToy(ctx: ctx, toy: t, x: CGFloat((Double(toyLayer.ax) + fx) * scale), y: CGFloat((Double(toyLayer.ay) + fy) * scale), u: uPx)
-                if let cg = ctx.makeImage() {
-                    img = NSImage(cgImage: cg, size: NSSize(width: toyLayer.widthPt, height: toyLayer.heightPt))
-                }
+                img = ctx.makeImage()
             }
         }
         toyLayer.put(x: t.x, y: t.y, primaryMaxY: primaryMaxY, image: img)
     }
 
-    private func detectFullscreen() -> Bool {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication,
-              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            return false
-        }
+    private static func detectFullscreen(frontPID: pid_t, myPID: pid_t, screenSizes: [(CGFloat, CGFloat)]) -> Bool {
+        guard frontPID != 0 && frontPID != myPID else { return false }
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return false }
         for info in list {
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == frontApp.processIdentifier,
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == frontPID,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
                   let w = boundsDict["Width"], let h = boundsDict["Height"] else { continue }
-            for screen in NSScreen.screens {
-                if w >= screen.frame.width - 2 && h >= screen.frame.height - 2 {
+            for (sw, sh) in screenSizes {
+                if w >= sw - 2 && h >= sh - 2 {
                     return true
                 }
             }

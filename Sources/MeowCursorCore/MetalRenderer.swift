@@ -405,7 +405,7 @@ public final class MetalStudio {
         curH = nh
         width = nw
         height = nh
-        ss = nw > 1300 ? 2 : (nw > 700 ? 3 : 4)
+        ss = nw > 450 ? 2 : (nw > 260 ? 3 : 4)
         let W = nw * ss, H = nh * ss
 
         let catDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: W, height: H, mipmapped: true)
@@ -431,7 +431,7 @@ public final class MetalStudio {
 
         let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: nw, height: nh, mipmapped: false)
         outDesc.usage = [.renderTarget, .shaderRead]
-        outDesc.storageMode = .managed
+        outDesc.storageMode = device.hasUnifiedMemory ? .shared : .managed
         tOut = device.makeTexture(descriptor: outDesc)
 
         outBytes = [UInt8](repeating: 0, count: nw * nh * 4)
@@ -587,7 +587,7 @@ public final class MetalStudio {
             enc.endEncoding()
         }
 
-        if let blit = cmd.makeBlitCommandEncoder() {
+        if !device.hasUnifiedMemory, let blit = cmd.makeBlitCommandEncoder() {
             blit.synchronize(resource: tOut)
             blit.endEncoding()
         }
